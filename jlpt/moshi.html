@@ -465,6 +465,10 @@ function finish(){
   viewResult(st.last);
 }
 
+function btns(s){
+  return '<div class="row2"><button class="btn pri" id="again'+s+'">もう<ruby>一度<rt>いちど</rt></ruby>（ほかの <ruby>問題<rt>もんだい</rt></ruby>で）</button></div>'+
+         '<div class="row2"><button class="btn" id="home'+s+'"><ruby>模試<rt>もし</rt></ruby>の はじめへ</button></div>';
+}
 function viewResult(r){
   view='result';
   $('back').href='#'; $('back').onclick=e=>{ e.preventDefault(); $('back').onclick=null; viewHome(); };
@@ -478,6 +482,7 @@ function viewResult(r){
       [[CUT,'19'],[PASS[r.lv],'<ruby>合格<rt>ごうかく</rt></ruby> '+PASS[r.lv]],[40,'40'],[50,'50']].map(m=>'<span style="left:'+(m[0]/60*100)+'%"><em>'+m[1]+'</em></span>').join('')+'</div>'+
       '<div class="meta"><span><ruby>正<rt>ただ</rt></ruby>しい こたえ <b>'+rec.c+' / '+rec.n+'</b></span><span>かかった <ruby>時間<rt>じかん</rt></ruby> <b>'+mmss(rec.sec||0)+'</b></span></div>'+
       '<div class="note">60<ruby>点<rt>てん</rt></ruby>に なおした <ruby>目安<rt>めやす</rt></ruby>です。<ruby>本番<rt>ほんばん</rt></ruby>の <ruby>点<rt>てん</rt></ruby>とは ちがいます。</div></div>';
+    h+=btns('T');   // つぎへのボタンを 点数の すぐ下にも（下まで スクロールしなくても おせるように）
     // 大問ごと
     let rows='', k=0, gv=[0,0], gg=[0,0];
     for(const [f] of sections(d)){
@@ -490,8 +495,7 @@ function viewResult(r){
     h+='<div class="card"><b><ruby>問題<rt>もんだい</rt></ruby>ごと</b><table class="bd">'+rows+'</table></div>';
     const wrong=r.ids.filter((id,i)=>r.ans[i]!==ix[id][6]).length;
     h+='<div class="tabs"><button id="tW" aria-pressed="true">まちがえた <ruby>問題<rt>もんだい</rt></ruby>（'+wrong+'）</button><button id="tA" aria-pressed="false">ぜんぶ（'+r.ids.length+'）</button></div><div class="rv" id="rv"></div>';
-    h+='<div class="row2"><button class="btn pri" id="againB">もう<ruby>一度<rt>いちど</rt></ruby>（ほかの <ruby>問題<rt>もんだい</rt></ruby>で）</button></div>'+
-       '<div class="row2"><button class="btn" id="homeB"><ruby>模試<rt>もし</rt></ruby>の はじめへ</button></div>';
+    h+=btns('B');
     page.innerHTML=h; toTop();
     const paint=all=>{
       $('tW').setAttribute('aria-pressed',!all); $('tA').setAttribute('aria-pressed',all);
@@ -514,8 +518,7 @@ function viewResult(r){
     };
     paint(false);
     $('tW').onclick=()=>paint(false); $('tA').onclick=()=>paint(true);
-    $('againB').onclick=()=>viewIntro(r.lv);
-    $('homeB').onclick=()=>viewHome();
+    ['T','B'].forEach(s=>{ $('again'+s).onclick=()=>viewIntro(r.lv); $('home'+s).onclick=()=>viewHome(); });
   });
 }
 
