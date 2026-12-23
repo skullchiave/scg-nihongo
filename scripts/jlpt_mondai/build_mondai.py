@@ -15,12 +15,18 @@ batches（作った問題の TSV）→ jlpt/mondai/n1.js〜n4.js（級ごと。�
 出さない問題（理由ごとに数を出す）:
   確認の列が空でない／形がこわれている（選択肢が4つない・正答が1〜4でない・下線や空欄の印が無い・
   文の組み立ての並びと正答が合わない など）。番号だけ印字する（中身は出さない）。
+
+★文章の文法は「本番の形」（2026-12-08 きあ OK）：文章1つに空欄が続く（N4＝4つ・N3〜N1＝5つ）。
+  元＝--passages のフォルダ（既定 scratch/20261208-passage/out）の fixed_<級>.tsv と p/<級>_<NN>_fixed.tsv。
+  1文章＝1つの番号（P<級>-<NN>）。その級に使える文章が1つでもあれば、前の「空欄1つの文章」（束の 文章の文法）は出さない。
+  データ：問題の行の 10番目＝文章の番号・11番目＝空欄の番号（問題文は空）。文章そのものは MONDAI.<級>.p に。
 """
 import argparse, csv, datetime, glob, json, os, random, re, shutil, sys
 from collections import Counter, defaultdict
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 SRC_DEFAULT = os.path.join(REPO, 'scratch', '20261123-mondai', 'out_mondai')
+PASSAGE_DEFAULT = os.path.join(REPO, 'scratch', '20261208-passage', 'out')
 OUT_DIR = os.path.join(REPO, 'jlpt', 'mondai')
 BACKUP_DIR = os.path.join(REPO, 'tmp', 'mondai_backup')
 
@@ -145,6 +151,86 @@ def load(src):
     return ok, ng, ignored, used
 
 
+P_COLS = ['空欄', '級', '対象', 'ためすもの', '文章', '選択肢1', '選択肢2', '選択肢3', '選択肢4',
+          '正答', '解説', '確認']
+RE_PBLANK = re.compile(r'（[\s　]*([0-9０-９]+)[\s　]*）')
+P_NAME = re.compile(r'^(?:fixed_(N[1-4])|(N[1-4])_(\d{2})_fixed)\.tsv$')
+P_CHARS = {'N4': (130, 320), 'N3': (380, 520), 'N2': (450, 620), 'N1': (560, 820)}   # はずれたら知らせるだけ
+
+
+def zen2int(s):
+    return int(s.translate(str.maketrans('０１２３４５６７８９', '0123456789')))
+
+
+def check_passage(lv, rows):
+    """1文章ぶんの行を点検する。(文章, 出せない理由 or None, 知らせ[])"""
+    n = COMPOSITION[lv]['文章の文法']
+    if len(rows) != n:
+        return None, '空欄の行が%dでない（%d行）' % (n, len(rows)), []
+    text = rows[0]['文章'].strip()
+    for k, r in enumerate(rows, 1):
+        if r['級'].strip() != lv:
+            return None, '級の列がちがう', []
+        if r['空欄'].strip() != str(k):
+            return None, '空欄の番号が順でない', []
+        if k > 1 and r['文章'].strip() not in ('同上', text):
+            return None, '2行目からの文章が「同上」でない', []
+        if (r['確認'] or '').strip():
+            return None, '確認の列あり', []
+        ch = [(r['選択肢%d' % i] or '').strip() for i in range(1, 5)]
+        if not all(ch) or len(set(ch)) < 4:
+            return None, '選択肢が4つない・重なる', []
+        if r['正答'].strip() not in ('1', '2', '3', '4'):
+            return None, '正答が1〜4でない', []
+        if not r['対象'].strip() or not r['解説'].strip():
+            return None, '対象か解説が空', []
+    nums = [zen2int(m) for m in RE_PBLANK.findall(text)]
+    if nums != list(range(1, n + 1)):
+        return None, '文章の中の空欄が（1）〜（%d）の順でない' % n, []
+    note = []
+    chars = len(re.sub(r'[\s　（）0-9０-９／、。「」『』・？！]', '', text))
+    lo, hi = P_CHARS[lv]
+    if not lo <= chars <= hi:
+        note.append('字数 %d' % chars)
+    ans = [r['正答'].strip() for r in rows]
+    if len(set(ans)) == 1:
+        note.append('正答が全部 %s' % ans[0])
+    return text, None, note
+
+
+def load_passages(pdir):
+    """文章の文法（本番の形）を読む。級 -> [{'pid','text','qs'}]"""
+    ps, ng, notes = defaultdict(list), defaultdict(list), []
+    files = sorted(glob.glob(os.path.join(pdir, 'fixed_N?.tsv')) + glob.glob(os.path.join(pdir, 'p', '*_fixed.tsv')))
+    for p in files:
+        m = P_NAME.match(os.path.basename(p))
+        if not m:
+            continue
+        lv = m.group(1) or m.group(2)
+        pid = 'P%s-%s' % (lv[1], m.group(3) or '00')
+        with open(p, encoding='utf-8', newline='') as f:
+            # Codex の返事に表の前後の文がまじっても、タブの数が合う行だけ読む。
+            # 最後の行は、空の「確認」の前のタブが返事の切り出しで落ちていることがある＝1つ足りない行は空で埋める
+            lines = [ln.rstrip('\r') for ln in f.read().split('\n')]
+            lines = [ln + '\t' * (len(P_COLS) - 1 - ln.count('\t')) for ln in lines
+                     if ln.count('\t') in (len(P_COLS) - 1, len(P_COLS) - 2)]
+        if not lines or lines[0].split('\t') != P_COLS:
+            ng['見出しの行がちがう'].append(pid)
+            continue
+        rows = [dict(zip(P_COLS, ln.split('\t'))) for ln in lines[1:]]
+        text, why, note = check_passage(lv, rows)
+        if why:
+            ng[why].append(pid)
+            continue
+        if note:
+            notes.append('%s（%s）' % (pid, '・'.join(note)))
+        qs = [['%s-%d' % (pid, k), FORMS.index('文章の文法'), 0, r['対象'].strip(), '',
+               [r['選択肢%d' % i].strip() for i in range(1, 5)], int(r['正答']), '', r['解説'].strip(), pid, k]
+              for k, r in enumerate(rows, 1)]
+        ps[lv].append({'pid': pid, 'text': text, 'qs': qs})
+    return ps, ng, notes
+
+
 RE_RUBY = re.compile(r'\{([^{}|]+)\|([^{}|]+)\}')
 
 
@@ -172,12 +258,28 @@ def check_ruby(ok):
     return bad
 
 
-def sample_exam(pool_by_form, comp, rng):
+def pick_passage(passages, n, used, rng):
+    """ページと同じ選び方：空欄の数が合う文章のうち、もう出した対象との重なりが少ない物から無作為に1つ。"""
+    cand = [p for p in passages if len(p['qs']) == n]
+    if not cand:
+        return None
+    rng.shuffle(cand)
+    return min(cand, key=lambda p: sum(q[3] in used for q in p['qs']))
+
+
+def sample_exam(pool_by_form, comp, rng, passages=None):
     """ページと同じ選び方：大問の順に、まだ出していない対象だけを無作為に取る。"""
     used, out = set(), []
     for f in FORMS:
         need = comp.get(f, 0)
         if not need:
+            continue
+        if f == '文章の文法' and passages:
+            p = pick_passage(passages, need, used, rng)
+            if not p:
+                return None
+            out.extend(p['qs'])
+            used.update(q[3] for q in p['qs'])
             continue
         cand = pool_by_form[f][:]
         rng.shuffle(cand)
@@ -196,18 +298,37 @@ def sample_exam(pool_by_form, comp, rng):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--src', default=SRC_DEFAULT)
+    ap.add_argument('--passages', default=PASSAGE_DEFAULT, help='文章の文法（本番の形）のフォルダ')
     ap.add_argument('--execute', action='store_true', help='jlpt/mondai/*.js を書く')
     ap.add_argument('--trials', type=int, default=2000, help='試しに組む回数（足りなくならないかの確認）')
     a = ap.parse_args()
 
     ok, ng, ignored, used = load(a.src)
     print('読んだ束: %d（名前が束の形でないので読まなかった物 %d）' % (used, len(ignored)))
+    ps, png, pnotes = load_passages(a.passages)
+    fi = FORMS.index('文章の文法')
+    print('文章の文法（本番の形）: ' + '・'.join('%s %d文章' % (lv, len(ps[lv])) for lv in COMPOSITION) +
+          '（出さない %d）' % sum(len(v) for v in png.values()))
+    for why, ids in png.items():
+        print('  出さない文章 %s：%s' % (why, ' '.join(ids)))
+    if pnotes:
+        print('  知らせ（出すが、目で見る）：' + ' '.join(pnotes))
+    for lv in COMPOSITION:
+        if ps[lv]:
+            old = [q for q in ok[lv] if q[1] == fi]
+            ok[lv] = [q for q in ok[lv] if q[1] != fi]
+            print('  %s：前の「空欄1つの文章」%d問は出さない' % (lv, len(old)))
     # N4 だけ ルビ（2026-11-24 きあ：本番の N4 は N5 より上の漢字にルビがある）。決まりは n4_ruby.py
     import n4_ruby
     rb = n4_ruby.Ruby()
     for q in ok['N4']:
         n4_ruby.apply(q, FORMS[q[1]], rb)
-    bad_ruby = check_ruby(ok)
+    for p in ps['N4']:
+        p['text'] = rb.text(p['text'], p['pid'])
+        for q in p['qs']:
+            n4_ruby.apply(q, '文章の文法', rb)
+    bad_ruby = check_ruby({lv: ok[lv] + [q for p in ps[lv] for q in p['qs']] for lv in COMPOSITION})
+    bad_ruby += [p['pid'] + '(N4以外の文章)' for lv in COMPOSITION if lv != 'N4' for p in ps[lv] if '{' in p['text']]
     nr = sum(1 for q in ok['N4'] if '{' in q[4] + ''.join(q[5]) + q[8])
     unc = rb.unchecked()
     print('N4 のルビ: %d問に付けた（語と読みの組 %d・直しの表 %d行）' % (nr, len(rb.seen), len(rb.fix)))
@@ -235,11 +356,14 @@ def main():
         for f in FORMS:
             if f not in comp:
                 continue
+            if f == '文章の文法' and ps[lv]:
+                print('  %-8s 本番 %2d問／文章 %d（1回に1文章）' % (f, comp[f], len(ps[lv])))
+                continue
             n_t = len({q[3] for q in by[f]})
             mark = '' if len(by[f]) >= comp[f] and n_t >= comp[f] else '  ← 足りない'
             bad |= bool(mark)
             print('  %-8s 本番 %2d問／作った %4d問（対象 %4d）%s' % (f, comp[f], len(by[f]), n_t, mark))
-        fails = sum(1 for _ in range(a.trials) if sample_exam(by, comp, rng) is None)
+        fails = sum(1 for _ in range(a.trials) if sample_exam(by, comp, rng, ps[lv]) is None)
         print('  試しに %d回組んで、足りなくなった回 %d' % (a.trials, fails))
         bad |= fails > 0
 
@@ -261,19 +385,22 @@ def main():
         print('\n前の版を退避: %s（%d本）' % (os.path.relpath(bk, REPO), len(olds)))
     for lv, comp in COMPOSITION.items():
         key = lv.lower()
+        qs = ok[lv] + [q for p in ps[lv] for q in p['qs']]
         head = {'lv': lv, 'forms': FORMS, 'vocab': [f for f in FORMS if f in VOCAB_FORMS],
-                'comp': comp, 'n': len(ok[lv]), 'ruby': lv == 'N4',
-                'cols': ['番号', '形式', '★', '対象', '問題文', '選択肢', '正答', '並び', '解説']}
-        body = ',\n'.join(json.dumps(q, ensure_ascii=False, separators=(',', ':')) for q in ok[lv])
+                'comp': comp, 'n': len(qs), 'ruby': lv == 'N4', 'passages': len(ps[lv]),
+                'cols': ['番号', '形式', '★', '対象', '問題文', '選択肢', '正答', '並び', '解説', '文章', '空欄']}
+        body = ',\n'.join(json.dumps(q, ensure_ascii=False, separators=(',', ':')) for q in qs)
+        ptxt = ',\n'.join('%s:%s' % (json.dumps(p['pid']), json.dumps(p['text'], ensure_ascii=False)) for p in ps[lv])
         txt = ('/* 自動生成（手で直さない）：py -X utf8 scripts/jlpt_mondai/build_mondai.py --execute\n'
-               '   元＝scratch/20261123-mondai/out_mondai/batches。問題を直したら道具を回し直す。 */\n'
-               '(window.MONDAI=window.MONDAI||{}).%s=%s;\nwindow.MONDAI.%s.q=[\n%s\n];\n'
-               % (key, json.dumps(head, ensure_ascii=False, separators=(',', ':')), key, body))
+               '   元＝scratch/20261123-mondai/out_mondai/batches（文章の文法は scratch/20261208-passage/out）。'
+               '問題を直したら道具を回し直す。 */\n'
+               '(window.MONDAI=window.MONDAI||{}).%s=%s;\nwindow.MONDAI.%s.q=[\n%s\n];\nwindow.MONDAI.%s.p={\n%s\n};\n'
+               % (key, json.dumps(head, ensure_ascii=False, separators=(',', ':')), key, body, key, ptxt))
         p = os.path.join(OUT_DIR, key + '.js')
         with open(p, 'w', encoding='utf-8', newline='\n') as f:
             f.write(txt)
-        print('書いた: %s（%d問・%.2f MB）' % (os.path.relpath(p, REPO), len(ok[lv]),
-                                           os.path.getsize(p) / 1024 / 1024))
+        print('書いた: %s（%d問・文章 %d・%.2f MB）' % (os.path.relpath(p, REPO), len(qs), len(ps[lv]),
+                                                  os.path.getsize(p) / 1024 / 1024))
 
 
 if __name__ == '__main__':
